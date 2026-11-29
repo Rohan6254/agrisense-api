@@ -205,34 +205,61 @@ app.post("/notify", (req, res) => {
 
 
 // ---------- equipment catalog (cards in chat) ----------
-// GET /equipment?type=tractor|truck|combine|sprayer|atv&max_price=60000
+// GET /equipment?type=tractor|truck|combine|sprayer|atv|seeds|planter|fertilizer|any&max_price=60000
 // Photos: paste a direct image link in "image" (easiest), OR put a file named like "photo" (e.g. ford-f250.jpg) in mock-api/public/images/.
 const EQUIPMENT = [
-  { id: "EQ-1", type: "tractor", name: "John Deere 5075E", price: 38500, hp: 75, use: "Mid-size farms, mowing and hauling",
+  { id: "EQ-1", type: "tractor", name: "John Deere 5075E", price: 38500, spec: "75 HP", use: "Mid-size farms, mowing and hauling", unit: "",
     photo: "john-deere-5075e",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Maimarkt_Mannheim_2015_-_John_Deere_5075E.JPG?width=500" },
-  { id: "EQ-2", type: "tractor", name: "Kubota Loader Tractor", price: 52900, hp: 70, use: "Row crops and loader work",
-    photo: "kubota-m7060",
+  { id: "EQ-2", type: "tractor", name: "Kubota Loader Tractor", price: 52900, spec: "70 HP", use: "Row crops and loader work", unit: "",
+    photo: "kubota-loader",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Kubota_tractor_with_front_loader_and_backhoe.jpg?width=500" },
-  { id: "EQ-3", type: "truck", name: "Ford F-250 Super Duty", price: 46800, hp: 385, use: "Hauling feed, trailers and tools",
+  { id: "EQ-8", type: "tractor", name: "New Holland T5000", price: 61500, spec: "110 HP", use: "General field work and hay", unit: "",
+    photo: "new-holland-t5000",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/NewHolland_Tractor_T5000.jpg?width=500" },
+  { id: "EQ-3", type: "truck", name: "Ford F-250 Super Duty", price: 46800, spec: "385 HP", use: "Hauling feed, trailers and tools", unit: "",
     photo: "ford-f250",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Ford_F-250_Crew_Cab_P558_Super_Duty_PowerStroke.jpg?width=500" },
-  { id: "EQ-4", type: "truck", name: "Dodge Ram 2500 Heavy Duty", price: 49200, hp: 370, use: "Heavy loads and rough farm roads",
+  { id: "EQ-4", type: "truck", name: "Dodge Ram 2500 Heavy Duty", price: 49200, spec: "370 HP", use: "Heavy loads and rough farm roads", unit: "",
     photo: "ram-2500",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Dodge_Ram_2500_Heavy_Duty.jpg?width=500" },
-  { id: "EQ-5", type: "combine", name: "Case IH AFX8010 Combine", price: 410000, hp: 330, use: "Harvesting corn and soybeans",
+  { id: "EQ-9", type: "truck", name: "Chevrolet Silverado 2500HD", price: 51400, spec: "401 HP", use: "Towing and daily farm work", unit: "",
+    photo: "silverado-2500",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/2022_Chevrolet_Silverado_2500HD_High_Country,_Front_Left,_11-21-2021.jpg?width=500" },
+  { id: "EQ-5", type: "combine", name: "Case IH AFX8010 Combine", price: 410000, spec: "330 HP", use: "Harvesting corn and soybeans", unit: "",
     photo: "case-ih-axial-flow",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Case_IH_AFX8010_combine_harvester_1.jpg?width=500" },
-  { id: "EQ-6", type: "sprayer", name: "John Deere 4630 Sprayer", price: 285000, hp: 300, use: "Crop spraying across large fields",
+  { id: "EQ-6", type: "sprayer", name: "John Deere 4630 Sprayer", price: 285000, spec: "300 HP", use: "Crop spraying across large fields", unit: "",
     photo: "john-deere-sprayer",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/John_Deere_4630_Self-Propelled_Sprayer_(16269461688).jpg?width=500" },
-  { id: "EQ-7", type: "atv", name: "Polaris Ranger XP 700", price: 17999, hp: 82, use: "Fast field checks and fence work",
+  { id: "EQ-10", type: "sprayer", name: "John Deere 5430 Sprayer", price: 240000, spec: "275 HP", use: "Spraying row crops and pasture", unit: "",
+    photo: "john-deere-5430",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/John_Deere_5430_self_propelled_sprayer_-_4768.jpg?width=500" },
+  { id: "EQ-7", type: "atv", name: "Polaris Ranger XP 700", price: 17999, spec: "44 HP", use: "Fast field checks and fence work", unit: "",
     photo: "polaris-ranger",
     image: "https://commons.wikimedia.org/wiki/Special:FilePath/Polaris_Ranger_XP_700.jpg?width=500" },
+  { id: "EQ-11", type: "seeds", name: "Corn Seed, Hybrid", price: 285, spec: "80,000 kernels", use: "Grain corn, 105-day maturity", unit: "per bag",
+    photo: "corn-seed",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/Corn_seeds_(Unsplash).jpg?width=500" },
+  { id: "EQ-12", type: "seeds", name: "Soybean Seed", price: 62, spec: "50 lb bag", use: "Soybeans, good yield on most soils", unit: "per bag",
+    photo: "soybean-seed",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/Soybeanvarieties.jpg?width=500" },
+  { id: "EQ-13", type: "planter", name: "Corn Planter", price: 58000, spec: "8 rows", use: "Planting corn and soybeans", unit: "",
+    photo: "corn-planter",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/Cornplanter.jpg?width=500" },
+  { id: "EQ-14", type: "planter", name: "Tractor Seed Drill", price: 27500, spec: "Pulled by tractor", use: "Small grains and cover crops", unit: "",
+    photo: "seed-drill",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/John_Deere_tractor_with_seed_drill.jpg?width=500" },
+  { id: "EQ-15", type: "fertilizer", name: "Multi-purpose Spreader", price: 9800, spec: "Tractor mounted", use: "Spreading fertilizer and seed", unit: "",
+    photo: "spreader",
+    image: "https://commons.wikimedia.org/wiki/Special:FilePath/JD_with_Acuspread_AS85_multi-purpose_spreader.jpg?width=500" },
 ];
 
 app.get("/equipment", (req, res) => {
-  const type = String(req.query.type || "").toLowerCase();
+  const ALIAS = { tractors: "tractor", trucks: "truck", pickup: "truck", pickups: "truck", combines: "combine", sprayers: "sprayer",
+    atvs: "atv", utv: "atv", seed: "seeds", planters: "planter", drill: "planter", fertiliser: "fertilizer", spreader: "fertilizer", spreaders: "fertilizer" };
+  let type = String(req.query.type || "").toLowerCase().trim();
+  type = ALIAS[type] || type;
   const max = Number(req.query.max_price) || Infinity;
   const list = EQUIPMENT.filter((e) => (!type || type === "any" || e.type === type) && e.price <= max);
   const money = (n) => "$" + n.toLocaleString("en-US");
@@ -252,7 +279,7 @@ app.get("/equipment", (req, res) => {
     items: list.map((e) => ({
       id: e.id,
       title: e.name,
-      subtitle: `${money(e.price)} - ${e.hp} HP - ${e.use}`,
+      subtitle: `${money(e.price)}${e.unit ? " " + e.unit : ""} - ${e.spec} - ${e.use}`,
       image: e.image || photoUrl(e.photo),
     })),
   });
