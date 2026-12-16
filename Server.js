@@ -1,5 +1,6 @@
 // AgriSense mock Equipment Service API (POC)
-// In-memory only: data resets when the server restarts.
+// Storage: requests are saved to the MockAPI resource "service_requests" (POST to create, PUT to update), with an in-memory cache.
+// Set DB_OFF=1 to run in memory only.
 //
 // Used by Equipment_Service_Agent (agent side):
 //   POST /service-requests              create a request -> { request_id, status, message }
@@ -15,6 +16,7 @@
 const express = require("express");
 const app = express();
 app.use(express.json());
+app.use((req, res, next) => { res.set("Access-Control-Allow-Origin", "*"); next(); });
 app.set("trust proxy", true);
 const path = require("path");
 const fs = require("fs");
@@ -57,6 +59,109 @@ const requests = new Map(); // request_id -> record
 const bookings = new Map(); // request_id -> booking
 let counter = 1000;
 
+// ---------- MockAPI storage: farmer service data ----------
+// Each request is POSTed to the MockAPI resource "service_requests" and updated with PUT when it changes.
+const MOCKAPI_BASE = (process.env.MOCKAPI_BASE || "https://6b0c08b54c1437f1e514a9e6.mockapi.io").replace(/\/$/, "");
+const DB_ON = process.env.DB_OFF !== "1";
+const TABLE = `${MOCKAPI_BASE}/${process.env.MOCKAPI_TABLE || "servicerequests"}`;   // set MOCKAPI_TABLE if your resource is named differently, default matches your MockAPI resource "servicerequests"
+const JSON_H = { "Content-Type": "application/json" };
+const midOf = new Map();      // request_id -> MockAPI row id
+const saveChain = new Map();  // request_id -> promise (keeps saves for one request in order)
+
+function toRow(r) {
+  const s = (v) => (v == null ? "" : String(v));
+  return {
+    request_id: r.request_id, status: r.status,
+    equipment: s(r.equipment), brand: s(r.brand), issue: s(r.issue),
+    zip_code: s(r.zip_code), county: s(r.county), state: s(r.state),
+    preferred_day: s(r.preferred_day), phone_number: s(r.phone_number), service_type: s(r.service_type),
+    mechanic_id: s(r.booking?.mechanic_id), mechanic_name: s(r.booking?.mechanic_name),
+    slot: s(r.booking?.slot), booking_id: s(r.booking?.booking_id),
+    created_at: new Date(r.created_ms).toISOString(), updated_at: s(r.updated_at),
+  };
+}
+
+function fromRow(x) {
+  const r = {
+    request_id: x.request_id, status: x.status, equipment: x.equipment, brand: x.brand || "",
+    issue: x.issue, zip_code: x.zip_code, county: x.county, state: x.state,
+    preferred_day: x.preferred_day, phone_number: x.phone_number, service_type: x.service_type,
+    created_ms: Date.parse(x.created_at) || Date.now(), updated_at: x.updated_at,
+  };
+  if (x.booking_id) {
+    r.booking = { booking_id: x.booking_id, request_id: x.request_id, mechanic_id: x.mechanic_id,
+      mechanic_name: x.mechanic_name, slot: x.slot, status: "CONFIRMED" };
+  }
+  if (x.id) midOf.set(x.request_id, x.id);
+  return r;
+}
+
+async function mGet(query) {          // MockAPI answers 404 when a filter matches nothing
+  const resp = await fetch(`${TABLE}?${query}`, { signal: AbortSignal.timeout(8000) });
+  if (!resp.ok) return [];
+  const rows = await resp.json();
+  return Array.isArray(rows) ? rows : [];
+}
+
+async function mFind(id) {            // exact match (MockAPI filters match part of a value)
+  const rows = await mGet(`request_id=${encodeURIComponent(id)}`);
+  return rows.find((x) => x.request_id === id) || null;
+}
+
+async function doSave(r) {
+  let mid = midOf.get(r.request_id);
+  if (!mid) { const f = await mFind(r.request_id); if (f) mid = f.id; }
+  const resp = await fetch(mid ? `${TABLE}/${mid}` : TABLE, {
+    method: mid ? "PUT" : "POST", headers: JSON_H, body: JSON.stringify(toRow(r)),
+    signal: AbortSignal.timeout(8000),
+  });
+  if (!resp.ok) { console.warn("[db] save failed", resp.status, await resp.text()); return; }
+  const saved = await resp.json();
+  if (saved?.id) midOf.set(r.request_id, saved.id);
+}
+
+function dbSave(r) {                  // never throws; saves for one request run in order
+  if (!DB_ON) return Promise.resolve();
+  const prev = saveChain.get(r.request_id) || Promise.resolve();
+  const p = prev.then(() => doSave(r)).catch((e) => console.warn("[db] save error:", e.message));
+  saveChain.set(r.request_id, p);
+  return p;
+}
+
+async function dbLoad(id) {
+  if (!DB_ON) return null;
+  try { const x = await mFind(id); return x ? fromRow(x) : null; }
+  catch (e) { console.warn("[db] load error:", e.message); return null; }
+}
+
+async function dbList(limit = 100) {  // newest first
+  if (!DB_ON) return null;
+  try { return (await mGet(`sortBy=created_at&order=desc&limit=${limit}`)).map(fromRow); }
+  catch (e) { console.warn("[db] list error:", e.message); return null; }
+}
+
+// Memory first, then the database (so lookups still work after a restart).
+async function getRequest(id) {
+  if (!id) return null;
+  let r = requests.get(id);
+  if (!r) {
+    r = await dbLoad(id);
+    if (r) { requests.set(id, r); if (r.booking) bookings.set(id, r.booking); }
+  }
+  return r || null;
+}
+
+// Continue numbering after the highest saved request, so ids never repeat after a restart.
+async function initCounter() {
+  if (!DB_ON) return;
+  try {
+    const rows = await mGet("sortBy=request_id&order=desc&limit=1");
+    const n = rows[0] ? parseInt(String(rows[0].request_id).replace(/\D/g, ""), 10) : NaN;
+    if (!Number.isNaN(n) && n > counter) counter = n;
+    console.log("[db] MockAPI connected, next id after", counter);
+  } catch (e) { console.warn("[db] init error:", e.message); }
+}
+
 // ---------- helpers ----------
 // Accepts "AGR-SRV-1001", "agr srv 1001", "1001" (handy for voice input)
 function normalizeId(raw) {
@@ -89,9 +194,9 @@ function publicView(r) {
   };
 }
 
-function findRequest(req, res) {
+async function findRequest(req, res) {
   const id = normalizeId(req.params.id);
-  const r = id && requests.get(id);
+  const r = await getRequest(id);
   if (!r) {
     res.status(404).json({ error: "not_found", message: "I can't find that request. Please check the number." });
     return null;
@@ -132,17 +237,31 @@ app.post("/service-requests", (req, res) => {
     updated_at: new Date(now).toISOString(),
   };
   requests.set(record.request_id, record);
+  dbSave(record);
   console.log("[new request]", record.request_id, record.equipment, "-", record.issue, `(${zip})`);
   res.status(201).json({ request_id: record.request_id, status: record.status, message: statusMessage(record) });
 });
 
-app.get("/service-requests/:id", (req, res) => {
-  const r = findRequest(req, res);
+// Live board: list recent requests. Set ADMIN_KEY on Render to require ?key=... (phone numbers are masked either way).
+app.get("/service-requests", async (req, res) => {
+  if (process.env.ADMIN_KEY && req.query.key !== process.env.ADMIN_KEY) return res.status(401).json({ error: "unauthorized" });
+  let list = await dbList(100);
+  if (!list) list = [...requests.values()].sort((a, b) => b.created_ms - a.created_ms);
+  res.json({ count: list.length, items: list.map((r) => ({
+    ...publicView(r),
+    phone_last4: String(r.phone_number || "").replace(/\D/g, "").slice(-4),
+    service_type: r.service_type,
+    created_at: new Date(r.created_ms).toISOString(),
+  })) });
+});
+
+app.get("/service-requests/:id", async (req, res) => {
+  const r = await findRequest(req, res);
   if (r) res.json(publicView(r));
 });
 
-app.post("/service-requests/:id/cancel", (req, res) => {
-  const r = findRequest(req, res);
+app.post("/service-requests/:id/cancel", async (req, res) => {
+  const r = await findRequest(req, res);
   if (!r) return;
   if (r.status === "COMPLETED" || r.status === "CANCELLED") {
     return res.status(409).json({ request_id: r.request_id, status: r.status,
@@ -150,7 +269,34 @@ app.post("/service-requests/:id/cancel", (req, res) => {
   }
   r.status = "CANCELLED";
   r.updated_at = new Date().toISOString();
+  dbSave(r);
   res.json({ request_id: r.request_id, status: r.status, message: `Request ${r.request_id} is cancelled.` });
+});
+
+// Modify: change the preferred day and/or phone number of an open request.
+app.post("/service-requests/:id/modify", async (req, res) => {
+  const r = await findRequest(req, res);
+  if (!r) return;
+  if (r.status === "COMPLETED" || r.status === "CANCELLED") {
+    return res.status(409).json({ request_id: r.request_id, status: r.status,
+      message: `This request is already ${r.status.toLowerCase()} and can't be changed.` });
+  }
+  const day = String(req.body?.preferred_day || "").trim();
+  const phone = String(req.body?.phone_number || "").trim();
+  if (!day && !phone) return res.status(400).json({ error: "nothing_to_change", message: "Tell me a new day or phone number." });
+  const changes = [];
+  if (day && day !== r.preferred_day) {
+    r.preferred_day = day;
+    if (r.booking) { r.booking.slot = `${day} (rescheduled)`; bookings.set(r.request_id, r.booking); }
+    changes.push(`visit day to ${day}`);
+  }
+  if (phone && phone !== r.phone_number) { r.phone_number = phone; changes.push(`phone number to ${phone}`); }
+  r.updated_at = new Date().toISOString();
+  dbSave(r);
+  const message = changes.length
+    ? `Done. I updated the ${changes.join(" and ")} for request ${r.request_id}.`
+    : `Nothing changed for request ${r.request_id}. Those details were already saved.`;
+  res.json({ request_id: r.request_id, status: r.status, message });
 });
 
 // ---------- workflow endpoints ----------
@@ -160,19 +306,20 @@ app.get("/mechanics", (req, res) => {
   res.json({ zip, count: list.length, available: list.filter((m) => m.available), all: list });
 });
 
-app.post("/service-requests/:id/status", (req, res) => {
-  const r = findRequest(req, res);
+app.post("/service-requests/:id/status", async (req, res) => {
+  const r = await findRequest(req, res);
   if (!r) return;
   const { status } = req.body || {};
   if (!STATUS_TEXT[status]) return res.status(400).json({ error: "invalid_status", allowed: Object.keys(STATUS_TEXT) });
   r.status = status;
   r.updated_at = new Date().toISOString();
+  dbSave(r);
   res.json(publicView(r));
 });
 
-app.post("/bookings", (req, res) => {
+app.post("/bookings", async (req, res) => {
   const id = normalizeId(req.body?.request_id);
-  const r = id && requests.get(id);
+  const r = await getRequest(id);
   if (!r) return res.status(404).json({ error: "request_not_found" });
   if (r.status === "CANCELLED") return res.status(409).json({ error: "request_cancelled" });
 
@@ -183,7 +330,7 @@ app.post("/bookings", (req, res) => {
   if (!m) return res.status(400).json({ error: "unknown_mechanic" });
 
   const booking = {
-    booking_id: `BOOK-${5000 + bookings.size + 1}`,
+    booking_id: `BOOK-${4000 + parseInt(id.replace(/\D/g, ""), 10)}`,
     request_id: id,
     mechanic_id: m.mechanic_id,
     mechanic_name: m.name,
@@ -194,6 +341,7 @@ app.post("/bookings", (req, res) => {
   r.booking = booking;
   r.status = "CONFIRMED";
   r.updated_at = new Date().toISOString();
+  dbSave(r);
   res.status(201).json(booking);
 });
 
@@ -285,7 +433,18 @@ app.get("/equipment", (req, res) => {
   });
 });
 
-app.get("/health", (_req, res) => res.json({ ok: true, requests: requests.size }));
+
+// ---------- simple public pages (needed for the Google OAuth consent screen) ----------
+const PAGE = (title, body) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title>
+<style>body{font:16px/1.6 system-ui,sans-serif;max-width:720px;margin:40px auto;padding:0 18px;color:#14261b}h1{color:#1f7a3d}a{color:#1f7a3d}</style></head><body><h1>${title}</h1>${body}</body></html>`;
+app.get("/", (_req, res) => res.type("html").send(PAGE("AgriSense",
+  "<p>AgriSense is a farm assistant demo. Farmers can check weather, get crop help, book a mechanic and browse equipment.</p><p><a href='/privacy'>Privacy policy</a> &middot; <a href='/terms'>Terms of service</a></p>")));
+app.get("/privacy", (_req, res) => res.type("html").send(PAGE("AgriSense Privacy Policy",
+  "<p>AgriSense is a demonstration project. When you book a mechanic we store the details you enter (equipment, issue, ZIP code, phone number and email) only to create the booking and send you a confirmation email and text.</p><p>We use Gmail only to send confirmation emails from our own account. We do not read your email, share your data with others or sell it.</p><p>To ask for your data to be deleted, contact ganjirohan007@gmail.com.</p>")));
+app.get("/terms", (_req, res) => res.type("html").send(PAGE("AgriSense Terms of Service",
+  "<p>AgriSense is a demonstration project provided as is, without warranty. Mechanic bookings and equipment listings shown are for demonstration only. Use it at your own risk.</p><p>Contact: ganjirohan007@gmail.com</p>")));
+
+app.get("/health", (_req, res) => res.json({ ok: true, requests: requests.size, db: DB_ON }));
 
 // View all stored data in browser
 app.get("/debug", (_req, res) => {
@@ -293,4 +452,4 @@ app.get("/debug", (_req, res) => {
   res.json({ total: requests.size, serviceRequests: allRequests, bookings });
 });
 
-app.listen(PORT, () => console.log(`AgriSense mock API on port ${PORT}`));
+initCounter().finally(() => app.listen(PORT, () => console.log(`AgriSense mock API on port ${PORT} (db: ${DB_ON ? "mockapi" : "memory only"})`)));
