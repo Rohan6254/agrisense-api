@@ -172,7 +172,11 @@ function normalizeId(raw) {
 function statusMessage(r) {
   let msg = STATUS_TEXT[r.status] || r.status;
   if (r.status === "CONFIRMED" && r.booking) {
-    msg = `Confirmed: ${r.booking.mechanic_name} will visit ${r.booking.slot}.`;
+    msg = `Your AgriSense mechanic visit is confirmed.\n` +
+          `Mechanic: ${r.booking.mechanic_name}\n` +
+          `Visit time: ${r.booking.slot}\n` +
+          `Booking ID: ${r.booking.booking_id}\n` +
+          `Request ID: ${r.request_id}`;
   }
   return msg;
 }
